@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	code.cloudfoundry.org/go-log-cache/v3 v3.1.2
 	code.cloudfoundry.org/lager/v3 v3.97.0
-	code.cloudfoundry.org/policy_client v0.129.0
+	code.cloudfoundry.org/policy_client v0.130.0
 	github.com/cloudfoundry-community/go-uaa v0.5.1
 	github.com/cloudfoundry/go-cfclient/v3 v3.0.0
 	github.com/google/uuid v1.6.0
@@ -24,7 +24,7 @@ require (
 )
 
 require (
-	code.cloudfoundry.org/cf-networking-helpers v0.103.0 // indirect
+	code.cloudfoundry.org/cf-networking-helpers v0.104.0 // indirect
 	code.cloudfoundry.org/go-loggregator/v10 v10.3.1 // indirect
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/ProtonMail/go-crypto v1.4.1 // indirect
