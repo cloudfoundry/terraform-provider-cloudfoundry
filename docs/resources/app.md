@@ -163,7 +163,7 @@ resource "cloudfoundry_app" "http-bin-sidecar" {
 - `readiness_health_check_invocation_timeout` (Number) The timeout in seconds for the readiness health check requests for http and port health checks.
 - `readiness_health_check_type` (String) The readiness health check type which can be one of 'port', 'process', 'http'.
 - `routes` (Attributes Set) The routes to map to the application to control its ingress traffic. (see [below for nested schema](#nestedatt--routes))
-- `service_bindings` (Attributes Set) Service instances to bind to the application. (see [below for nested schema](#nestedatt--service_bindings))
+- `service_bindings` (Attributes Set) Service instances to bind to the application. Changes use the configured deployment strategy without requiring Terraform to replace the app. Set an empty set to remove all bindings; omit this attribute to retain current bindings. With the none or rolling strategy, parameter changes recreate the affected binding and can interrupt access to that service. With blue-green, a running app keeps its existing bindings while the new app receives the desired bindings. (see [below for nested schema](#nestedatt--service_bindings))
 - `sidecars` (Attributes Set) The attribute specifies additional processes to run in the same container as your app (see [below for nested schema](#nestedatt--sidecars))
 - `source_code_hash` (String) Used to trigger updates. Must be set to a base64-encoded SHA256 hash of the path specified.
 - `stack` (String) The base operating system and file system that your application will execute in. Please refer to the [docs](https://v3-apidocs.cloudfoundry.org/version/3.155.0/index.html#stacks) for more information
