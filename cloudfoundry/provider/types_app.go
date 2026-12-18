@@ -424,7 +424,7 @@ func mapAppValuesToType(ctx context.Context, appManifest *cfv3operation.AppManif
 	}
 
 	if appManifest.Services != nil {
-		var serviceBindings []ServiceBinding
+		serviceBindings := []ServiceBinding{}
 		for _, service := range *appManifest.Services {
 			var sb ServiceBinding
 			sb.ServiceInstance = types.StringValue(service.Name)
@@ -453,6 +453,9 @@ func mapAppValuesToType(ctx context.Context, appManifest *cfv3operation.AppManif
 			serviceBindings = append(serviceBindings, sb)
 		}
 		appType.ServiceBindings, tempDiags = types.SetValueFrom(ctx, serviceBindingObjType, serviceBindings)
+		diags = append(diags, tempDiags...)
+	} else if reqPlanType != nil && !reqPlanType.ServiceBindings.IsNull() && !reqPlanType.ServiceBindings.IsUnknown() && len(reqPlanType.ServiceBindings.Elements()) == 0 {
+		appType.ServiceBindings, tempDiags = types.SetValueFrom(ctx, serviceBindingObjType, []ServiceBinding{})
 		diags = append(diags, tempDiags...)
 	} else {
 		appType.ServiceBindings = types.SetNull(serviceBindingObjType)

@@ -171,15 +171,13 @@ func (r *appResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				},
 			},
 			"service_bindings": schema.SetNestedAttribute{
-				MarkdownDescription: "Service instances to bind to the application.",
+				MarkdownDescription: "Service instances to bind to the application. Changes use the configured deployment strategy without requiring Terraform to replace the app. Set an empty set to remove all bindings; omit this attribute to retain current bindings. With the none or rolling strategy, parameter changes recreate the affected binding and can interrupt access to that service. With blue-green, a running app keeps its existing bindings while the new app receives the desired bindings.",
 				Optional:            true,
 				Computed:            true,
 				Validators: []validator.Set{
-					setvalidator.SizeAtLeast(1),
 					setvalidator.AlsoRequires(path.MatchRoot("service_bindings").AtAnySetValue().AtName("service_instance")),
 				},
 				PlanModifiers: []planmodifier.Set{
-					setplanmodifier.RequiresReplace(),
 					setplanmodifier.UseStateForUnknown(),
 				},
 				NestedObject: schema.NestedAttributeObject{
@@ -562,6 +560,13 @@ func (r *appResource) upsert(ctx context.Context, reqPlan *tfsdk.Plan, reqState 
 	if reqState != nil {
 		diags = reqState.Get(ctx, &previousState)
 		respDiags.Append(diags...)
+		if respDiags.HasError() {
+			return
+		}
+		if err := r.prepareServiceBindingsUpdate(ctx, previousState, desiredState); err != nil {
+			respDiags.AddError("Error updating service bindings", err.Error())
+			return
+		}
 		appManifestValue.Metadata, diags = setClientMetadataForUpdate(ctx, previousState.Labels, previousState.Annotations, desiredState.Labels, desiredState.Annotations)
 		respDiags.Append(diags...)
 		envs, diags = setEnvForUpdate(ctx, previousState.Environment, desiredState.Environment)
