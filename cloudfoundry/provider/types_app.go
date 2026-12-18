@@ -678,10 +678,15 @@ func mapAppValuesToType(ctx context.Context, appManifest *cfv3operation.AppManif
 	appType.CreatedAt = types.StringValue(app.CreatedAt.Format(time.RFC3339))
 	appType.UpdatedAt = types.StringValue(app.UpdatedAt.Format(time.RFC3339))
 
-	appType.Labels, tempDiags = mapMetadataValueToType(ctx, app.Metadata.Labels)
-	diags = append(diags, tempDiags...)
-	appType.Annotations, tempDiags = mapMetadataValueToType(ctx, app.Metadata.Annotations)
-	diags = append(diags, tempDiags...)
+	if app.Metadata != nil {
+		appType.Labels, tempDiags = mapMetadataValueToType(ctx, app.Metadata.Labels)
+		diags = append(diags, tempDiags...)
+		appType.Annotations, tempDiags = mapMetadataValueToType(ctx, app.Metadata.Annotations)
+		diags = append(diags, tempDiags...)
+	} else {
+		appType.Labels = types.MapNull(types.StringType)
+		appType.Annotations = types.MapNull(types.StringType)
+	}
 	appType.EnableSSH = types.BoolValue(sshResp.Enabled)
 	return appType, diags
 }
@@ -933,10 +938,15 @@ func mapAppDatasourceValuesToType(ctx context.Context, appManifest *cfv3operatio
 	appType.CreatedAt = types.StringValue(app.CreatedAt.Format(time.RFC3339))
 	appType.UpdatedAt = types.StringValue(app.UpdatedAt.Format(time.RFC3339))
 
-	appType.Labels, tempDiags = mapMetadataValueToType(ctx, app.Metadata.Labels)
-	diags = append(diags, tempDiags...)
-	appType.Annotations, tempDiags = mapMetadataValueToType(ctx, app.Metadata.Annotations)
-	diags = append(diags, tempDiags...)
+	if app.Metadata != nil {
+		appType.Labels, tempDiags = mapMetadataValueToType(ctx, app.Metadata.Labels)
+		diags = append(diags, tempDiags...)
+		appType.Annotations, tempDiags = mapMetadataValueToType(ctx, app.Metadata.Annotations)
+		diags = append(diags, tempDiags...)
+	} else {
+		appType.Labels = types.MapNull(types.StringType)
+		appType.Annotations = types.MapNull(types.StringType)
+	}
 	appType.EnableSSH = types.BoolValue(sshResp.Enabled)
 	return appType, diags
 }
