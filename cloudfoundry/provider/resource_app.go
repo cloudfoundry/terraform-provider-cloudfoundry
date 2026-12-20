@@ -179,7 +179,6 @@ func (r *appResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 					setvalidator.AlsoRequires(path.MatchRoot("service_bindings").AtAnySetValue().AtName("service_instance")),
 				},
 				PlanModifiers: []planmodifier.Set{
-					setplanmodifier.RequiresReplace(),
 					setplanmodifier.UseStateForUnknown(),
 				},
 				NestedObject: schema.NestedAttributeObject{
@@ -569,7 +568,17 @@ func (r *appResource) upsert(ctx context.Context, reqPlan *tfsdk.Plan, reqState 
 	}
 
 	curTime := time.Now()
-	appResp, err := r.push(desiredState, appManifestValue, ctx)
+
+	// When updating and only service_bindings changed (and not blue-green), update bindings and restage instead of a full push.
+	var appResp *cfv3resource.App
+	var err error
+	usedRestage := false
+	if reqState != nil && desiredState.Strategy.ValueString() != "blue-green" && onlyServiceBindingsChanged(ctx, desiredState, previousState) {
+		appResp, err = r.updateServiceBindingsAndRestage(ctx, desiredState, previousState)
+		usedRestage = true
+	} else {
+		appResp, err = r.push(desiredState, appManifestValue, ctx)
+	}
 
 	if err != nil {
 
@@ -603,8 +612,186 @@ func (r *appResource) upsert(ctx context.Context, reqPlan *tfsdk.Plan, reqState 
 	respDiags.Append(diags...)
 	plan.CopyConfigAttributes(&desiredState)
 	plan.Stopped = desiredState.Stopped
+	// CF manifest endpoint may lag after a binding delete+restage. Use the desired
+	// service_bindings directly since updateServiceBindingsAndRestage already applied them.
+	if usedRestage {
+		plan.ServiceBindings = desiredState.ServiceBindings
+	}
 	respDiags.Append(respState.Set(ctx, &plan)...)
 
+}
+
+// onlyServiceBindingsChanged returns true when the update diff is exclusively a change to service_bindings.
+// Fields that are Computed+Optional without UseStateForUnknown appear as unknown in the plan when not
+// explicitly configured; treat those as "not changed by user".
+func onlyServiceBindingsChanged(_ context.Context, desired, previous AppType) bool {
+	if desired.ServiceBindings.Equal(previous.ServiceBindings) {
+		return false
+	}
+	return (desired.Name.IsUnknown() || desired.Name.Equal(previous.Name)) &&
+		(desired.Space.IsUnknown() || desired.Space.Equal(previous.Space)) &&
+		(desired.Org.IsUnknown() || desired.Org.Equal(previous.Org)) &&
+		(desired.EnableSSH.IsUnknown() || desired.EnableSSH.Equal(previous.EnableSSH)) &&
+		(desired.Stack.IsUnknown() || desired.Stack.Equal(previous.Stack)) &&
+		(desired.Buildpacks.IsUnknown() || desired.Buildpacks.Equal(previous.Buildpacks)) &&
+		(desired.LifecycleType.IsUnknown() || desired.LifecycleType.Equal(previous.LifecycleType)) &&
+		(desired.Path.IsUnknown() || desired.Path.Equal(previous.Path)) &&
+		(desired.SourceCodeHash.IsUnknown() || desired.SourceCodeHash.Equal(previous.SourceCodeHash)) &&
+		(desired.DockerImage.IsUnknown() || desired.DockerImage.Equal(previous.DockerImage)) &&
+		(desired.Strategy.IsUnknown() || desired.Strategy.Equal(previous.Strategy)) &&
+		(desired.Routes.IsUnknown() || desired.Routes.Equal(previous.Routes)) &&
+		(desired.Stopped.IsUnknown() || desired.Stopped.Equal(previous.Stopped)) &&
+		(desired.Environment.IsUnknown() || desired.Environment.Equal(previous.Environment)) &&
+		(desired.Command.IsUnknown() || desired.Command.Equal(previous.Command)) &&
+		(desired.DiskQuota.IsUnknown() || desired.DiskQuota.Equal(previous.DiskQuota)) &&
+		(desired.HealthCheckHttpEndpoint.IsUnknown() || desired.HealthCheckHttpEndpoint.Equal(previous.HealthCheckHttpEndpoint)) &&
+		(desired.HealthCheckInvocationTimeout.IsUnknown() || desired.HealthCheckInvocationTimeout.Equal(previous.HealthCheckInvocationTimeout)) &&
+		(desired.HealthCheckType.IsUnknown() || desired.HealthCheckType.Equal(previous.HealthCheckType)) &&
+		(desired.HealthCheckInterval.IsUnknown() || desired.HealthCheckInterval.Equal(previous.HealthCheckInterval)) &&
+		(desired.ReadinessHealthCheckType.IsUnknown() || desired.ReadinessHealthCheckType.Equal(previous.ReadinessHealthCheckType)) &&
+		(desired.ReadinessHealthCheckHttpEndpoint.IsUnknown() || desired.ReadinessHealthCheckHttpEndpoint.Equal(previous.ReadinessHealthCheckHttpEndpoint)) &&
+		(desired.ReadinessHealthCheckInvocationTimeout.IsUnknown() || desired.ReadinessHealthCheckInvocationTimeout.Equal(previous.ReadinessHealthCheckInvocationTimeout)) &&
+		(desired.ReadinessHealthCheckInterval.IsUnknown() || desired.ReadinessHealthCheckInterval.Equal(previous.ReadinessHealthCheckInterval)) &&
+		(desired.LogRateLimitPerSecond.IsUnknown() || desired.LogRateLimitPerSecond.Equal(previous.LogRateLimitPerSecond)) &&
+		(desired.Instances.IsUnknown() || desired.Instances.Equal(previous.Instances)) &&
+		(desired.Memory.IsUnknown() || desired.Memory.Equal(previous.Memory)) &&
+		(desired.Timeout.IsUnknown() || desired.Timeout.Equal(previous.Timeout)) &&
+		(desired.Labels.IsUnknown() || desired.Labels.Equal(previous.Labels)) &&
+		(desired.Annotations.IsUnknown() || desired.Annotations.Equal(previous.Annotations))
+}
+
+// updateServiceBindingsAndRestage unbinds removed/changed services, binds new/changed ones, then restages the app.
+// This avoids a full push (re-upload + re-stage from scratch) when only bindings changed.
+func (r *appResource) updateServiceBindingsAndRestage(ctx context.Context, desired, previous AppType) (*cfv3resource.App, error) {
+	appGUID := previous.ID.ValueString()
+
+	var desiredBindings, previousBindings []ServiceBinding
+	if !desired.ServiceBindings.IsNull() && !desired.ServiceBindings.IsUnknown() {
+		if diags := desired.ServiceBindings.ElementsAs(ctx, &desiredBindings, false); diags.HasError() {
+			return nil, fmt.Errorf("failed to read desired service bindings: %s", diags[0].Detail())
+		}
+	}
+	if !previous.ServiceBindings.IsNull() && !previous.ServiceBindings.IsUnknown() {
+		if diags := previous.ServiceBindings.ElementsAs(ctx, &previousBindings, false); diags.HasError() {
+			return nil, fmt.Errorf("failed to read previous service bindings: %s", diags[0].Detail())
+		}
+	}
+
+	desiredByName := make(map[string]ServiceBinding, len(desiredBindings))
+	for _, b := range desiredBindings {
+		desiredByName[b.ServiceInstance.ValueString()] = b
+	}
+	previousByName := make(map[string]ServiceBinding, len(previousBindings))
+	for _, b := range previousBindings {
+		previousByName[b.ServiceInstance.ValueString()] = b
+	}
+
+	// Classify each change: names to remove (deleted or param-changed) and names to add (new or param-changed).
+	var toRemove, toAdd []string
+	for name, prev := range previousByName {
+		des, exists := desiredByName[name]
+		if !exists {
+			toRemove = append(toRemove, name)
+			continue
+		}
+		equal, diags := paramsSemanticEqual(ctx, prev.Params, des.Params)
+		if diags.HasError() {
+			return nil, fmt.Errorf("service instance %q: invalid binding parameters", name)
+		}
+		if !equal {
+			// Params changed: remove old binding so it can be recreated with new params.
+			toRemove = append(toRemove, name)
+			toAdd = append(toAdd, name)
+		}
+	}
+	for name := range desiredByName {
+		if _, exists := previousByName[name]; !exists {
+			toAdd = append(toAdd, name)
+		}
+	}
+
+	// Fetch existing bindings once (batch) to get their GUIDs for deletion.
+	if len(toRemove) > 0 {
+		opts := cfv3client.NewServiceCredentialBindingListOptions()
+		opts.AppGUIDs = cfv3client.Filter{Values: []string{appGUID}}
+		existingBindings, instances, err := r.cfClient.ServiceCredentialBindings.ListIncludeServiceInstancesAll(ctx, opts)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list service bindings for app %s: %w", appGUID, err)
+		}
+		instanceNameByGUID := make(map[string]string, len(instances))
+		for _, si := range instances {
+			instanceNameByGUID[si.GUID] = si.Name
+		}
+		removeSet := make(map[string]bool, len(toRemove))
+		for _, n := range toRemove {
+			removeSet[n] = true
+		}
+		for _, binding := range existingBindings {
+			if binding.Type != "app" || binding.Relationships.ServiceInstance == nil || binding.Relationships.ServiceInstance.Data == nil {
+				continue
+			}
+			name := instanceNameByGUID[binding.Relationships.ServiceInstance.Data.GUID]
+			if !removeSet[name] {
+				continue
+			}
+			jobGUID, err := r.cfClient.ServiceCredentialBindings.Delete(ctx, binding.GUID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to delete binding for service instance %q: %w", name, err)
+			}
+			if jobGUID != "" {
+				if err := pollJob(ctx, *r.cfClient, jobGUID, defaultTimeout); err != nil {
+					return nil, fmt.Errorf("failed waiting for binding deletion of service instance %q: %w", name, err)
+				}
+			}
+		}
+	}
+
+	// Look up the app's space GUID once (needed to resolve service instance names to GUIDs).
+	if len(toAdd) > 0 {
+		app, err := r.cfClient.Applications.Get(ctx, appGUID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get app %s: %w", appGUID, err)
+		}
+		spaceGUID := app.Relationships.Space.Data.GUID
+
+		for _, siName := range toAdd {
+			siOpts := cfv3client.NewServiceInstanceListOptions()
+			siOpts.Names = cfv3client.Filter{Values: []string{siName}}
+			siOpts.SpaceGUIDs = cfv3client.Filter{Values: []string{spaceGUID}}
+			si, err := r.cfClient.ServiceInstances.Single(ctx, siOpts)
+			if err != nil {
+				return nil, fmt.Errorf("failed to find service instance %q: %w", siName, err)
+			}
+			createReq := cfv3resource.NewServiceCredentialBindingCreateApp(si.GUID, appGUID)
+			if b, ok := desiredByName[siName]; ok && !b.Params.IsNull() && b.Params.ValueString() != "{}" {
+				createReq.WithJSONParameters(b.Params.ValueString())
+			}
+			jobGUID, _, err := r.cfClient.ServiceCredentialBindings.Create(ctx, createReq)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create binding for service instance %q: %w", siName, err)
+			}
+			if jobGUID != "" {
+				if err := pollJob(ctx, *r.cfClient, jobGUID, defaultTimeout); err != nil {
+					return nil, fmt.Errorf("failed waiting for binding creation of service instance %q: %w", siName, err)
+				}
+			}
+		}
+	}
+
+	// Restage uses the existing READY package — no re-upload, faster than a full push.
+	restageOp := cfv3operation.NewAppRestageOperation(r.cfClient)
+	return restageOp.Restage(ctx, appGUID)
+}
+
+// paramsSemanticEqual compares two JSON binding parameter values treating null and "{}" as equal.
+func paramsSemanticEqual(ctx context.Context, a, b jsontypes.Normalized) (bool, diag.Diagnostics) {
+	if a.IsNull() {
+		a = jsontypes.NewNormalizedValue("{}")
+	}
+	if b.IsNull() {
+		b = jsontypes.NewNormalizedValue("{}")
+	}
+	return a.StringSemanticEquals(ctx, b)
 }
 func (r *appResource) push(appType AppType, appManifestValue *cfv3operation.AppManifest, ctx context.Context) (*cfv3resource.App, error) {
 	var file *os.File
