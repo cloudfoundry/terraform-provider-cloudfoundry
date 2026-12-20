@@ -201,18 +201,11 @@ func (cfg *CloudFoundryProviderConfigPtr) GetMatcher(t *testing.T, rec *recorder
 		if r.Method != i.Method {
 			return false
 		}
-		if r.URL.String() != i.URL {
-			if !rec.IsRecording() {
-				url, err := url.Parse(*redactedTestUser.Endpoint)
-				if err != nil {
-					panic(err)
-				}
-				r.URL = url
-			} else {
-				return false
-			}
+		iURL, err := url.Parse(i.URL)
+		if err != nil {
+			return false
 		}
-		return true
+		return r.URL.Path == iURL.Path
 	}
 }
 func (cfg *CloudFoundryProviderConfigPtr) SetupVCR(t *testing.T, cassetteName string) *recorder.Recorder {
